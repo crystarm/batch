@@ -1,1 +1,4 @@
 /.devnotes/
+/batch-api/target/
+/merkle-service/build/
+/merkle-service/cmake-build-*/
