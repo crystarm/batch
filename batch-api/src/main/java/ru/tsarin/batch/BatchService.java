@@ -26,4 +26,8 @@ public class BatchService {
         long id = repository.save(transfers, root);
         return new CreatedBatch(id, root);
     }
+
+    public StoredBatch get(long id) throws SQLException {
+        return repository.findById(id).orElseThrow(() -> new BatchNotFoundException(id));
+    }
 }

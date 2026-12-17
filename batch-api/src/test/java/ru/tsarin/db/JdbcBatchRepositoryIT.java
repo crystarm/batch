@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import ru.tsarin.batch.StoredBatch;
 import ru.tsarin.batch.Transfer;
 import ru.tsarin.merkle.MerkleReference;
 import ru.tsarin.merkle.MerkleRoot;
@@ -16,7 +17,6 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.BatchUpdateException;
 import java.sql.SQLException;
 import java.util.Collections;
-
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -68,10 +68,31 @@ class JdbcBatchRepositoryIT {
                 return new Transfer(row.getLong("sender_id"), row.getLong("recipient_id"), row.getLong("amount"));
             }, id);
             assertThat(saved).containsExactlyElementsOf(transfers);
+            assertThat(repository.findById(id)).contains(new StoredBatch(id, MerkleRoot.fromBytes(root), transfers));
         } finally {
             jdbc.update("DELETE FROM batch_item WHERE batch_id = ?", id);
             jdbc.update("DELETE FROM transfer_batch WHERE id = ?", id);
         }
+    }
+
+    @Test
+    void readsByPositionRatherThanInsertionOrder() throws SQLException, NoSuchAlgorithmException {
+        var transfers = List.of(new Transfer(9, 3, 500), new Transfer(1, 2, 200));
+        var root = MerkleRoot.fromBytes(MerkleReference.root(TransferEncoder.encode(transfers)));
+        long id = jdbc.queryForObject("""
+                INSERT INTO transfer_batch (transfer_count, root_hash) VALUES (2, ?) RETURNING id
+                """, Long.class, root.toBytes());
+        try {
+            jdbc.update("""
+                    INSERT INTO batch_item (batch_id, position, sender_id, recipient_id, amount)
+                    VALUES (?, 2, 1, 2, 200), (?, 1, 9, 3, 500)
+                    """, id, id);
+            assertThat(repository.findById(id)).contains(new StoredBatch(id, root, transfers));
+        } finally {
+            jdbc.update("DELETE FROM batch_item WHERE batch_id = ?", id);
+            jdbc.update("DELETE FROM transfer_batch WHERE id = ?", id);
+        }
+        assertThat(repository.findById(id)).isEmpty();
     }
 
     @ParameterizedTest

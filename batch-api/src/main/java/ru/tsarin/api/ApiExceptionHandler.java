@@ -5,6 +5,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import ru.tsarin.batch.BatchNotFoundException;
 import ru.tsarin.csv.BatchTooLargeException;
 import ru.tsarin.csv.InvalidCsvException;
 import ru.tsarin.merkle.InvalidMerkleResponseException;
@@ -14,6 +15,11 @@ import java.sql.SQLException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+    @ExceptionHandler(BatchNotFoundException.class)
+    ProblemDetail batchNotFound(BatchNotFoundException error) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, error.getMessage());
+    }
 
     @ExceptionHandler(InvalidCsvException.class)
     ProblemDetail invalidCsv(InvalidCsvException error) {

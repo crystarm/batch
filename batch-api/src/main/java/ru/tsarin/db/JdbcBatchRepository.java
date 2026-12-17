@@ -1,6 +1,7 @@
 package ru.tsarin.db;
 
 import org.springframework.stereotype.Repository;
+import ru.tsarin.batch.StoredBatch;
 import ru.tsarin.batch.Transfer;
 import ru.tsarin.merkle.MerkleRoot;
 
@@ -9,7 +10,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public class JdbcBatchRepository {
@@ -24,6 +27,14 @@ public class JdbcBatchRepository {
     private static final String INSERT_ITEM = """
             INSERT INTO batch_item (batch_id, position, sender_id, recipient_id, amount)
             VALUES (?, ?, ?, ?, ?)
+            """;
+
+    private static final String SELECT_BATCH = """
+            SELECT transfer_count, root_hash FROM transfer_batch WHERE id = ?
+            """;
+    private static final String SELECT_ITEMS = """
+            SELECT sender_id, recipient_id, amount FROM batch_item
+            WHERE batch_id = ? ORDER BY position
             """;
 
     private final DataSource dataSource;
@@ -54,6 +65,41 @@ public class JdbcBatchRepository {
                 throw failure;
             }
         }
+    }
+
+    public Optional<StoredBatch> findById(long id) throws SQLException {
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement(SELECT_BATCH)) {
+            statement.setLong(1, id);
+            int count;
+            MerkleRoot root;
+            try (var batch = statement.executeQuery()) {
+                if (!batch.next()) {
+                    return Optional.empty();
+                }
+                count = batch.getInt("transfer_count");
+                root = MerkleRoot.fromBytes(batch.getBytes("root_hash"));
+            }
+            var transfers = readItems(connection, id, count);
+            return Optional.of(new StoredBatch(id, root, transfers));
+        }
+    }
+
+    private static List<Transfer> readItems(Connection connection, long id, int count) throws SQLException {
+        var transfers = new ArrayList<Transfer>(count);
+        try (var statement = connection.prepareStatement(SELECT_ITEMS)) {
+            statement.setLong(1, id);
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    transfers.add(new Transfer(rows.getLong("sender_id"), rows.getLong("recipient_id"),
+                            rows.getLong("amount")));
+                }
+            }
+        }
+        if (transfers.size() != count) {
+            throw new SQLException("Transfer count mismatch for batch " + id);
+        }
+        return transfers;
     }
 
     private static long insertBatch(Connection connection, int count, byte[] hash) throws SQLException {

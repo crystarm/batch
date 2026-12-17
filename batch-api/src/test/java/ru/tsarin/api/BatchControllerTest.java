@@ -20,6 +20,7 @@ import ru.tsarin.merkle.MerkleUnavailableException;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -74,6 +76,27 @@ class BatchControllerTest {
         order.verify(merkleClient).computeRoot(TRANSFERS);
         order.verify(repository).save(TRANSFERS, ROOT);
         verifyNoMoreInteractions(merkleClient, repository);
+    }
+
+    @Test
+    void returnsNotFoundForUnknownBatchWithoutComputingRoot() throws Exception {
+        when(repository.findById(42L)).thenReturn(Optional.empty());
+
+        mvc.perform(get(PATH + "/{id}", 42L))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.detail").value("Batch 42 not found"));
+
+        verify(repository).findById(42L);
+        verifyNoInteractions(merkleClient);
+    }
+
+    @Test
+    void rejectsMalformedBatchIdBeforeQueryingStorage() throws Exception {
+        mvc.perform(get(PATH + "/not-a-number"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(merkleClient, repository);
     }
 
     @Test
