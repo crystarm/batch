@@ -63,6 +63,20 @@ flowchart TD
 
 Для пакетной вставки строк используются `PreparedStatement.addBatch()` и `executeBatch()`. При ошибке записи вся транзакция откатывается.
 
+При запуске `batch-api` Flyway применяет [миграции](batch-api/src/main/resources/db/migration). Корень хранится в `bytea` (32 байта), позиции переводов нумеруются с 1 без учёта заголовка CSV.
+
+Подключение к PostgreSQL: `DB_URL` (по умолчанию `jdbc:postgresql://127.0.0.1:5432/batch`), `DB_USER` (`batch`) и `DB_PASSWORD` (по умолчанию пустой). Для HikariCP задаются размер пула `DB_POOL_SIZE` (`10`), минимум свободных соединений `DB_MIN_IDLE` (`1`) и время ожидания соединения `DB_CONNECTION_TIMEOUT_MS` (`3000` мс).
+
+### Тесты `batch-api`
+
+`mvn -f batch-api/pom.xml test` запускает модульные тесты без контейнеров. `verify` дополнительно запускает интеграционные тесты на отдельном PostgreSQL 18 через Testcontainers. Рабочая БД и GPU не нужны. Для rootless Podman на Linux:
+
+```bash
+systemctl --user start podman.socket
+DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_DISABLED=true \
+  mvn -f batch-api/pom.xml verify
+```
+
 ## Стек
 
 - `batch-api` — Java 25, Spring Boot MVC, Maven.
