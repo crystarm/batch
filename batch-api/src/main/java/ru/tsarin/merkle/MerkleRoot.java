@@ -16,6 +16,10 @@ public record MerkleRoot(@JsonValue String hex) {
         }
     }
 
+    public byte[] toBytes() {
+        return HexFormat.of().parseHex(hex);
+    }
+
     public static MerkleRoot fromBytes(byte[] bytes) {
         if (bytes.length != BYTE_LENGTH) {
             throw new IllegalArgumentException("Expected a 32-byte Merkle root");
