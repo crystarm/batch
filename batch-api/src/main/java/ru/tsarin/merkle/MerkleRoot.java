@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 
 public record MerkleRoot(@JsonValue String hex) {
 
+    static final int BYTE_LENGTH = 32;
     private static final Pattern SHA256_HEX = Pattern.compile("[0-9a-f]{64}");
 
     public MerkleRoot {
@@ -16,7 +17,7 @@ public record MerkleRoot(@JsonValue String hex) {
     }
 
     public static MerkleRoot fromBytes(byte[] bytes) {
-        if (bytes.length != 32) {
+        if (bytes.length != BYTE_LENGTH) {
             throw new IllegalArgumentException("Expected a 32-byte Merkle root");
         }
         return new MerkleRoot(HexFormat.of().formatHex(bytes));
