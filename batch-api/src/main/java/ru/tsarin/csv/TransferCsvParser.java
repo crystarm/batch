@@ -10,6 +10,7 @@ import java.util.List;
 public final class TransferCsvParser {
 
     private static final String HEADER = "sender_id,recipient_id,amount";
+    private static final int MAX_TRANSFERS = 1_000_000;
 
     public List<Transfer> parse(String csv) {
         var lines = csv.lines().iterator();
@@ -23,6 +24,9 @@ public final class TransferCsvParser {
         var transfers = new ArrayList<Transfer>();
         int lineNumber = 2;
         while (lines.hasNext()) {
+            if (transfers.size() == MAX_TRANSFERS) {
+                throw new BatchTooLargeException(MAX_TRANSFERS);
+            }
             transfers.add(parseRow(lines.next(), lineNumber));
             lineNumber++;
         }
