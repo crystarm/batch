@@ -111,6 +111,23 @@ DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_D
   mvn -f batch-api/pom.xml verify
 ```
 
+### Сквозной тест с GPU
+
+`BatchGpuE2E` запускается отдельно от обычного `verify`. Нужны Java 25, Maven, Podman, CMake 3.23+, Python 3, Boost 1.81+, Intel oneAPI DPC++ и доступная для SYCL видеокарта. Из корня проекта в Bash:
+
+```bash
+source /opt/intel/oneapi/setvars.sh
+cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
+cmake --build merkle-service/build --target merkle-service
+systemctl --user start podman.socket
+DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_DISABLED=true \
+  mvn -f batch-api/pom.xml -Dit.test=BatchGpuE2E verify
+```
+
+Тест сам запускает и останавливает `batch-api`, `merkle-service` и тестовый PostgreSQL. Оба сервиса используют свободные порты на `127.0.0.1`. Для другой директории сборки передайте Maven `-Dmerkle.executable=/полный/путь/к/merkle-service`.
+
+Для пакетов от 1 до 4 097 переводов тест сравнивает корень с расчётом на Java через `MessageDigest`, читает пакет по HTTP, сверяет исходный и изменённый CSV и повторно читает пакет. Отсутствие GPU или исполняемого файла считается ошибкой, а не пропуском теста.
+
 ## Стек
 
 - `batch-api` — Java 25, Spring Boot MVC, Maven.
