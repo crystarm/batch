@@ -15,10 +15,10 @@ class MerkleServiceTestConfiguration {
 
     @Bean(destroyMethod = "destroy")
     Process merkleProcess() throws IOException {
-        var executable = Path.of(System.getProperty("merkle.executable", "../merkle-service/build/merkle-service"))
+        var executable = Path.of(System.getProperty("merkle.executable", "../bazel-bin/merkle-service/merkle-service"))
                 .toAbsolutePath().normalize();
         if (!Files.isExecutable(executable)) {
-            throw new IOException("Build merkle-service first or set -Dmerkle.executable: " + executable);
+            throw new IOException("Run 'bazel build //merkle-service' or set -Dmerkle.executable: " + executable);
         }
         var builder = new ProcessBuilder(executable.toString()).redirectError(ProcessBuilder.Redirect.INHERIT);
         builder.environment().put("MERKLE_HOST", "127.0.0.1");

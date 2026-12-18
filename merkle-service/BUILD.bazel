@@ -1,0 +1,94 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+cc_library(
+    name = "sha256",
+    srcs = ["src/sha256.cpp"],
+    hdrs = ["include/merkle/sha256.hpp"],
+    linkstatic = True,
+    strip_include_prefix = "include",
+)
+
+cc_library(
+    name = "tree",
+    srcs = ["src/tree.cpp"],
+    hdrs = ["include/merkle/tree.hpp"],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = [":sha256"],
+)
+
+cc_binary(
+    name = "merkle-service",
+    srcs = ["src/main.cpp"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":tree",
+        "@boost//:headers",
+    ],
+)
+
+cc_library(
+    name = "test_vectors",
+    testonly = True,
+    hdrs = ["tests/test_vectors.hpp"],
+    deps = [":sha256"],
+)
+
+_GPU_TAGS = [
+    "local",
+    "requires-gpu",
+]
+
+_VECTORS = "//test-vectors:merkle.tsv"
+
+cc_test(
+    name = "sycl_gpu",
+    size = "small",
+    srcs = ["tests/sycl_smoke_test.cpp"],
+    tags = _GPU_TAGS,
+)
+
+cc_test(
+    name = "sha256_gpu",
+    size = "small",
+    srcs = ["tests/sha256_test.cpp"],
+    args = ["$(rootpath %s)" % _VECTORS],
+    data = [_VECTORS],
+    tags = _GPU_TAGS,
+    deps = [
+        ":sha256",
+        ":test_vectors",
+    ],
+)
+
+cc_test(
+    name = "merkle_tree_gpu",
+    size = "small",
+    srcs = ["tests/tree_test.cpp"],
+    args = ["$(rootpath %s)" % _VECTORS],
+    data = [_VECTORS],
+    tags = _GPU_TAGS,
+    deps = [
+        ":test_vectors",
+        ":tree",
+    ],
+)
+
+py_test(
+    name = "merkle_http_gpu",
+    size = "small",
+    srcs = ["tests/http_test.py"],
+    args = [
+        "$(rootpath :merkle-service)",
+        "$(rootpath %s)" % _VECTORS,
+    ],
+    data = [
+        ":merkle-service",
+        _VECTORS,
+    ],
+    main = "tests/http_test.py",
+    tags = _GPU_TAGS,
+)

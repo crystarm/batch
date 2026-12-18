@@ -68,7 +68,7 @@ flowchart TD
 
 **`batch-api`** (Java 25, Spring Boot MVC, Maven) разбирает CSV и одним HTTP-запросом передаёт все переводы в `merkle-service`. На каждый перевод приходится 24 байта: три 64-битных числа в порядке столбцов, старшим байтом вперёд.
 
-**`merkle-service`** (C++20, SYCL, Boost.Beast) параллельно вычисляет на GPU SHA-256 каждого перевода. Затем на каждом уровне дерева Меркла хеширует пары соседних хешей, пока не останется один — корень дерева. Если у последнего хеша на уровне нет пары, он образует пару с самим собой.
+**`merkle-service`** (C++20, SYCL, Boost.Beast, Bazel) параллельно вычисляет на GPU SHA-256 каждого перевода. Затем на каждом уровне дерева Меркла хеширует пары соседних хешей, пока не останется один — корень дерева. Если у последнего хеша на уровне нет пары, он образует пару с самим собой.
 
 При сверке `batch-api` сравнивает и корень дерева, и число переводов. Это важно из-за дублирования последнего хеша: у пакетов `[A, B, C]` и `[A, B, C, C]` корень одинаковый, хотя в одном из них на перевод больше.
 
@@ -100,7 +100,8 @@ flowchart TD
 Команды рассчитаны на Bash в корне проекта на Linux. Выполняйте их без `sudo`. Для полного запуска нужны:
 
 - JDK 25, Maven, Python 3 и rootless Podman с `pasta` (пакет `passt`). Проверено с Podman 5.4.2.
-- CMake 3.23+, Boost 1.81+, Intel oneAPI DPC++ и GPU с драйвером SYCL. В выводе `sycl-ls` должно быть устройство `gpu`.
+- [Bazelisk](https://github.com/bazelbuild/bazelisk) под именем `bazel`. При первом запуске он скачает версию Bazel из [`.bazelversion`](.bazelversion).
+- Intel oneAPI DPC++ (`icpx`), GPU с драйвером SYCL и заголовки Boost 1.81+. В выводе `sycl-ls` должно быть устройство `gpu`. Если Boost установлен не в `/usr/include`, задайте `BOOST_INCLUDEDIR` — путь к каталогу, содержащему `boost/`.
 - `curl` и `jq` для демонстрации. Без видеокарты можно [проверить Java API](#тесты-без-gpu).
 
 **Терминал 1 — вычисления на хосте.** После сообщения `Listening on 127.0.0.1:8081` оставьте процесс работать.
@@ -108,10 +109,11 @@ flowchart TD
 ```bash
 source /opt/intel/oneapi/setvars.sh
 sycl-ls
-cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
-cmake --build merkle-service/build --target merkle-service
-./merkle-service/build/merkle-service
+bazel build //merkle-service
+./bazel-bin/merkle-service/merkle-service
 ```
+
+Вместо отдельных команд сборки и запуска можно выполнить `bazel run //merkle-service`.
 
 **Терминал 2 — API и PostgreSQL 18.** Соберите JAR и образ. Если уже выполнили `mvn -f batch-api/pom.xml verify`, начните с `podman build`: [Containerfile](batch-api/Containerfile) использует готовый JAR.
 
@@ -162,7 +164,7 @@ curl -sS -w '\nHTTP %{http_code}\n' -H "$csv" --data-binary @examples/transfers.
 curl -sS -w '\nHTTP %{http_code}\n' "$api/$id"
 ```
 
-**Остановка.** Выполните `podman kube down podman.yaml`. Чтобы продолжить с теми же данными, запустите `./merkle-service/build/merkle-service` в первом терминале и `podman kube play --network=pasta:-T,8081 podman.yaml` во втором.
+**Остановка.** Выполните `podman kube down podman.yaml`. Чтобы продолжить с теми же данными, запустите `./bazel-bin/merkle-service/merkle-service` в первом терминале и `podman kube play --network=pasta:-T,8081 podman.yaml` во втором.
 
 Не добавляйте `--force` к `kube down`: он удалит том `batch-pgdata` с данными PostgreSQL. Сохраните и секрет `batch-db`: изменение секрета не меняет пароль в уже созданной БД.
 
@@ -195,14 +197,14 @@ DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_D
 
 ## Тесты с GPU
 
-В новом терминале соберите все цели. CTest проверяет запуск ядра SYCL, SHA-256, дерево Меркла и HTTP-контракт. Подключение к БД не требуется.
+В новом терминале запустите четыре теста: ядро SYCL, SHA-256, дерево Меркла и HTTP-контракт. Bazel сам соберёт `merkle-service` для HTTP-теста. Подключение к БД не требуется.
 
 ```bash
 source /opt/intel/oneapi/setvars.sh
-cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
-cmake --build merkle-service/build --parallel 2
-ctest --test-dir merkle-service/build --output-on-failure
+bazel test //merkle-service/... --nocache_test_results
 ```
+
+`--nocache_test_results` заставляет Bazel заново выполнить тесты на GPU. Чтобы выбрать конкретный бэкенд из `sycl-ls`, задайте `ONEAPI_DEVICE_SELECTOR`, например `level_zero:gpu` или `opencl:gpu`.
 
 В том же терминале запустите `BatchGpuE2E` отдельно от обычного `verify`:
 

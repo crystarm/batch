@@ -1,0 +1,8 @@
+module(name = "batch")
+
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_python", version = "1.7.0")
+
+local_boost = use_repo_rule("//merkle-service:boost.bzl", "local_boost")
+
+local_boost(name = "boost")

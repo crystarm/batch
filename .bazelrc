@@ -1,0 +1,13 @@
+common --repo_env=CC=icpx
+# rules_cc expects one include search list during detection. Probe only the
+# device pass, then compile both host and device code for the actual targets.
+common --repo_env=BAZEL_CXXOPTS=-std=c++20:-fsycl:--offload-device-only
+build --cxxopt=--offload-host-device
+build --host_cxxopt=--offload-host-device
+build --linkopt=-fsycl
+build --features=external_include_paths
+build --compilation_mode=opt
+
+test --test_env=LD_LIBRARY_PATH
+test --test_env=ONEAPI_DEVICE_SELECTOR
+test --test_output=errors

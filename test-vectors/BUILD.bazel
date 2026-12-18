@@ -1,0 +1,4 @@
+exports_files(
+    ["merkle.tsv"],
+    visibility = ["//merkle-service:__pkg__"],
+)
