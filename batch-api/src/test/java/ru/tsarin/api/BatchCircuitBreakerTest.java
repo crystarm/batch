@@ -1,6 +1,7 @@
 package ru.tsarin.api;
 
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = BatchController.class, properties = {"merkle.failure-threshold=2", "merkle.open-duration=1m"})
-@Import({BatchService.class, TransferCsvParser.class, MerkleClient.class})
+@Import({BatchService.class, TransferCsvParser.class, MerkleClient.class, SimpleMeterRegistry.class})
 @DirtiesContext
 class BatchCircuitBreakerTest {
 

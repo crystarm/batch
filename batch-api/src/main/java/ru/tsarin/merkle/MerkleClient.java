@@ -1,5 +1,7 @@
 package ru.tsarin.merkle;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -24,19 +26,25 @@ public final class MerkleClient implements AutoCloseable {
     private final HttpClient http;
     private final RestClient client;
     private final MerkleCircuitBreaker breaker;
+    private final Timer requestTimer;
 
     @Autowired
     public MerkleClient(@Value("${merkle.base-url}") URI baseUrl,
                         @Value("${merkle.connect-timeout}") Duration connectTimeout,
                         @Value("${merkle.response-timeout}") Duration responseTimeout,
                         @Value("${merkle.failure-threshold}") int failureThreshold,
-                        @Value("${merkle.open-duration}") Duration openDuration) {
+                        @Value("${merkle.open-duration}") Duration openDuration,
+                        MeterRegistry registry) {
         this(baseUrl, connectTimeout, responseTimeout,
-                new MerkleCircuitBreaker(failureThreshold, openDuration, System::nanoTime));
+                new MerkleCircuitBreaker(failureThreshold, openDuration, System::nanoTime), registry);
     }
 
-    MerkleClient(URI baseUrl, Duration connectTimeout, Duration responseTimeout, MerkleCircuitBreaker breaker) {
+    MerkleClient(URI baseUrl, Duration connectTimeout, Duration responseTimeout,
+                 MerkleCircuitBreaker breaker, MeterRegistry registry) {
         this.breaker = breaker;
+        requestTimer = Timer.builder("batch.merkle.http")
+                .description("HTTP requests to merkle-service including response validation")
+                .register(registry);
         if (baseUrl.getHost() == null || !("http".equalsIgnoreCase(baseUrl.getScheme())
                 || "https".equalsIgnoreCase(baseUrl.getScheme()))) {
             throw new IllegalArgumentException("Expected an HTTP(S) base URL for merkle-service");
@@ -58,12 +66,12 @@ public final class MerkleClient implements AutoCloseable {
     }
 
     private MerkleRoot requestRoot(List<Transfer> transfers) {
+        var request = client.post().uri("/root")
+                .contentType(APPLICATION_OCTET_STREAM)
+                .accept(APPLICATION_OCTET_STREAM)
+                .body(TransferEncoder.encode(transfers));
         try {
-            return client.post().uri("/root")
-                    .contentType(APPLICATION_OCTET_STREAM)
-                    .accept(APPLICATION_OCTET_STREAM)
-                    .body(TransferEncoder.encode(transfers))
-                    .exchangeForRequiredValue((_, response) -> readRoot(response));
+            return requestTimer.record(() -> request.exchangeForRequiredValue((_, response) -> readRoot(response)));
         } catch (ResourceAccessException ex) {
             throw new MerkleUnavailableException(ex);
         }

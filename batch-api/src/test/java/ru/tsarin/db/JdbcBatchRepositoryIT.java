@@ -1,5 +1,6 @@
 package ru.tsarin.db;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -113,7 +114,10 @@ class JdbcBatchRepositoryIT {
 
     @ParameterizedTest
     @ValueSource(ints = {2, INSERT_BATCH_SIZE + 1})
-    void rollsBackHeaderAndAllEarlierRowsOnConstraintViolation(int rejectedPosition) throws NoSuchAlgorithmException {
+    void rollsBackHeaderAndAllEarlierRowsOnConstraintViolation(
+            int rejectedPosition, @Autowired MeterRegistry registry) throws NoSuchAlgorithmException {
+        var timer = registry.get("batch.db.write").timer();
+        long writes = timer.count();
         var transfers = Collections.nCopies(rejectedPosition, new Transfer(1, 2, 500));
         var root = MerkleRoot.fromBytes(MerkleReference.root(TransferEncoder.encode(transfers)));
         var before = rowCounts();
@@ -129,6 +133,7 @@ class JdbcBatchRepositoryIT {
                     .isInstanceOfSatisfying(BatchUpdateException.class,
                             error -> assertThat(error.getSQLState()).isEqualTo("23514"));
             assertThat(rowCounts()).isEqualTo(before);
+            assertThat(timer.count()).isEqualTo(writes + 1);
         } finally {
             jdbc.execute("ALTER TABLE batch_item DROP CONSTRAINT test_reject_position");
         }

@@ -2,6 +2,7 @@ package ru.tsarin.merkle;
 
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +35,7 @@ class MerkleClientTest {
 
     private static final Duration PAUSE = Duration.ofSeconds(10);
     private final AtomicLong now = new AtomicLong();
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private MerkleClient client;
@@ -50,7 +52,7 @@ class MerkleClientTest {
         server.start();
         var baseUrl = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
         var breaker = new MerkleCircuitBreaker(2, PAUSE, now::get);
-        client = new MerkleClient(baseUrl, Duration.ofSeconds(1), timeout, breaker);
+        client = new MerkleClient(baseUrl, Duration.ofSeconds(1), timeout, breaker, registry);
     }
 
     private void respond(int status, String type, byte[] body) throws IOException {
@@ -65,6 +67,7 @@ class MerkleClientTest {
     void stop() {
         server.stop(0);
         client.close();
+        registry.close();
     }
 
     @Test
@@ -186,15 +189,19 @@ class MerkleClientTest {
         healthy.set(true);
         expectUnavailable(3);
 
+        var timer = registry.get("batch.merkle.http").timer();
+        assertThat(timer.count()).isEqualTo(3);
         now.addAndGet(PAUSE.toNanos());
         var probe = CompletableFuture.supplyAsync(() -> client.computeRoot(BATCH));
         try {
             assertThat(probing.await(3, TimeUnit.SECONDS)).isTrue();
             expectUnavailable(4);
+            assertThat(timer.count()).isEqualTo(3);
         } finally {
             release.countDown();
         }
         assertThat(probe.get(3, TimeUnit.SECONDS)).isEqualTo(root);
+        assertThat(timer.count()).isEqualTo(4);
         assertThat(client.computeRoot(BATCH)).isEqualTo(root);
         assertThat(requests).hasSize(5);
     }

@@ -1,5 +1,7 @@
 package ru.tsarin.db;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Repository;
 import ru.tsarin.batch.BatchFingerprint;
 import ru.tsarin.batch.StoredBatch;
@@ -39,9 +41,13 @@ public class JdbcBatchRepository {
             """;
 
     private final DataSource dataSource;
+    private final Timer writeTimer;
 
-    public JdbcBatchRepository(DataSource dataSource) {
+    public JdbcBatchRepository(DataSource dataSource, MeterRegistry registry) {
         this.dataSource = dataSource;
+        writeTimer = Timer.builder("batch.db.write")
+                .description("Batch write transactions including commit or rollback")
+                .register(registry);
     }
 
     public long save(List<Transfer> transfers, MerkleRoot root) throws SQLException {
@@ -52,6 +58,7 @@ public class JdbcBatchRepository {
         byte[] hash = root.toBytes();
         try (var connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
+            var sample = Timer.start();
             try {
                 long id = insertBatch(connection, items.size(), hash);
                 insertItems(connection, id, items);
@@ -64,6 +71,8 @@ public class JdbcBatchRepository {
                     failure.addSuppressed(rollbackFailure);
                 }
                 throw failure;
+            } finally {
+                sample.stop(writeTimer);
             }
         }
     }
