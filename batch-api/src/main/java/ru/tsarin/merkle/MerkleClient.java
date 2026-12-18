@@ -1,5 +1,6 @@
 package ru.tsarin.merkle;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.ClientHttpResponse;
@@ -22,10 +23,20 @@ public final class MerkleClient implements AutoCloseable {
 
     private final HttpClient http;
     private final RestClient client;
+    private final MerkleCircuitBreaker breaker;
 
+    @Autowired
     public MerkleClient(@Value("${merkle.base-url}") URI baseUrl,
                         @Value("${merkle.connect-timeout}") Duration connectTimeout,
-                        @Value("${merkle.response-timeout}") Duration responseTimeout) {
+                        @Value("${merkle.response-timeout}") Duration responseTimeout,
+                        @Value("${merkle.failure-threshold}") int failureThreshold,
+                        @Value("${merkle.open-duration}") Duration openDuration) {
+        this(baseUrl, connectTimeout, responseTimeout,
+                new MerkleCircuitBreaker(failureThreshold, openDuration, System::nanoTime));
+    }
+
+    MerkleClient(URI baseUrl, Duration connectTimeout, Duration responseTimeout, MerkleCircuitBreaker breaker) {
+        this.breaker = breaker;
         if (baseUrl.getHost() == null || !("http".equalsIgnoreCase(baseUrl.getScheme())
                 || "https".equalsIgnoreCase(baseUrl.getScheme()))) {
             throw new IllegalArgumentException("Expected an HTTP(S) base URL for merkle-service");
@@ -43,6 +54,10 @@ public final class MerkleClient implements AutoCloseable {
     }
 
     public MerkleRoot computeRoot(List<Transfer> transfers) {
+        return breaker.execute(() -> requestRoot(transfers));
+    }
+
+    private MerkleRoot requestRoot(List<Transfer> transfers) {
         try {
             return client.post().uri("/root")
                     .contentType(APPLICATION_OCTET_STREAM)

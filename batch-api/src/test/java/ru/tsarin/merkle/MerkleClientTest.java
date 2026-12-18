@@ -14,9 +14,12 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -29,6 +32,8 @@ class MerkleClientTest {
 
     private record Request(String method, URI uri, String contentType, byte[] body) {}
 
+    private static final Duration PAUSE = Duration.ofSeconds(10);
+    private final AtomicLong now = new AtomicLong();
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private MerkleClient client;
@@ -44,7 +49,8 @@ class MerkleClientTest {
         });
         server.start();
         var baseUrl = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
-        client = new MerkleClient(baseUrl, Duration.ofSeconds(1), timeout);
+        var breaker = new MerkleCircuitBreaker(2, PAUSE, now::get);
+        client = new MerkleClient(baseUrl, Duration.ofSeconds(1), timeout, breaker);
     }
 
     private void respond(int status, String type, byte[] body) throws IOException {
@@ -129,6 +135,73 @@ class MerkleClientTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void successResetsTheConsecutiveFailureCount() throws IOException {
+        start(Duration.ofSeconds(3), exchange -> {
+            if (requests.size() == 2) {
+                exchange.getResponseHeaders().set("Content-Type", BINARY);
+                exchange.sendResponseHeaders(200, 32);
+                exchange.getResponseBody().write(new byte[32]);
+            } else {
+                exchange.sendResponseHeaders(503, -1);
+            }
+        });
+        expectUnavailable(1);
+        assertThat(client.computeRoot(BATCH)).isEqualTo(MerkleRoot.fromBytes(new byte[32]));
+        expectUnavailable(3);
+        expectUnavailable(4);
+        expectUnavailable(4);
+    }
+
+    @Test
+    void retriesAfterEachPauseAndAllowsOnlyOneProbeUntilRecovery() throws Exception {
+        var healthy = new AtomicBoolean();
+        var probing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var root = MerkleRoot.fromBytes(new byte[32]);
+        start(Duration.ofSeconds(5), exchange -> {
+            if (!healthy.get()) {
+                exchange.sendResponseHeaders(503, -1);
+                return;
+            }
+            probing.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.getResponseHeaders().set("Content-Type", BINARY);
+            exchange.sendResponseHeaders(200, 32);
+            exchange.getResponseBody().write(root.toBytes());
+        });
+
+        expectUnavailable(1);
+        expectUnavailable(2);
+        now.set(PAUSE.toNanos() - 1);
+        expectUnavailable(2);
+        now.incrementAndGet();
+        expectUnavailable(3);
+        healthy.set(true);
+        expectUnavailable(3);
+
+        now.addAndGet(PAUSE.toNanos());
+        var probe = CompletableFuture.supplyAsync(() -> client.computeRoot(BATCH));
+        try {
+            assertThat(probing.await(3, TimeUnit.SECONDS)).isTrue();
+            expectUnavailable(4);
+        } finally {
+            release.countDown();
+        }
+        assertThat(probe.get(3, TimeUnit.SECONDS)).isEqualTo(root);
+        assertThat(client.computeRoot(BATCH)).isEqualTo(root);
+        assertThat(requests).hasSize(5);
+    }
+
+    private void expectUnavailable(int count) {
+        assertThatThrownBy(() -> client.computeRoot(BATCH)).isInstanceOf(MerkleUnavailableException.class);
+        assertThat(requests).hasSize(count);
     }
 
     private void assertFailure(Class<? extends RuntimeException> type) {
