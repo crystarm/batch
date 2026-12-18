@@ -101,6 +101,45 @@ flowchart TD
 
 Подключение к PostgreSQL: `DB_URL` (по умолчанию `jdbc:postgresql://127.0.0.1:5432/batch`), `DB_USER` (`batch`) и `DB_PASSWORD` (по умолчанию пустой). Для HikariCP задаются размер пула `DB_POOL_SIZE` (`10`), минимум свободных соединений `DB_MIN_IDLE` (`1`) и время ожидания соединения `DB_CONNECTION_TIMEOUT_MS` (`3000` мс).
 
+### Запуск через rootless Podman
+
+Проверено на Linux с Podman 5.4.2 и `pasta` (пакет `passt`). Выполняйте команды из корня проекта без `sudo`. Сокет Podman нужен для Testcontainers, но не для этого запуска.
+
+В первом терминале (Bash) соберите и запустите `merkle-service` на хосте с GPU. Нужны Intel oneAPI DPC++, CMake 3.23+, Boost 1.81+ и Python 3.
+
+```bash
+source /opt/intel/oneapi/setvars.sh
+cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
+cmake --build merkle-service/build --target merkle-service
+./merkle-service/build/merkle-service
+```
+
+Во втором терминале соберите JAR на Java 25 и образ. Если уже выполнили `mvn -f batch-api/pom.xml verify`, начните с `podman build`: [Containerfile](batch-api/Containerfile) использует готовый JAR.
+
+```bash
+mvn -f batch-api/pom.xml clean package -DskipTests
+podman build -t localhost/batch-api:local batch-api
+
+podman secret exists batch-db || \
+  python3 -c 'import json, secrets; print(json.dumps({"stringData": {"password": secrets.token_hex(32)}}))' | \
+  podman secret create batch-db -
+
+podman kube play --network=pasta:-T,8081 podman.yaml
+```
+
+[Манифест](podman.yaml) запускает оба контейнера в одном поде. API доступен на `http://127.0.0.1:8080`, порт PostgreSQL на хост не публикуется. При первой инициализации БД Flyway повторяет попытки подключения. Запуск можно проверить по `podman logs batch-api`.
+
+Параметр `-T,8081` направляет соединения из пода на `127.0.0.1:8081` хоста. Поэтому `merkle-service` не нужно открывать для локальной сети. Если меняете `MERKLE_PORT`, укажите тот же порт в `-T` и в `MERKLE_BASE_URL` в манифесте.
+
+Остановка и повторный запуск с сохранением пакетов:
+
+```bash
+podman kube down podman.yaml
+podman kube play --network=pasta:-T,8081 podman.yaml
+```
+
+Не добавляйте `--force` к `kube down`: он удалит том `batch-pgdata` с данными PostgreSQL. Сохраните и секрет `batch-db`: изменение секрета не меняет пароль в уже созданной БД.
+
 ### Тесты `batch-api`
 
 `mvn -f batch-api/pom.xml test` запускает модульные тесты без контейнеров. `verify` дополнительно запускает интеграционные тесты на отдельном PostgreSQL 18 через Testcontainers. Рабочая БД и GPU не нужны. Для rootless Podman на Linux:
@@ -136,7 +175,7 @@ DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_D
 
 ## Дополнительные решения
 
-- **Podman** — запускать `batch-api` и PostgreSQL без прав root из одного YAML-манифеста командой `podman kube play`. `merkle-service` запускать на хосте с GPU.
+- **Podman** — `batch-api` и PostgreSQL работают без прав root в [одном поде](podman.yaml), а `merkle-service` — на хосте с GPU.
 - **JUnit и Testcontainers** — через сокет Podman запускать отдельный PostgreSQL для тестов сверки и отката транзакции при ошибке записи одной из строк. Проверять API через MockMvc, а результат вычислений на GPU отдельно сверять с расчётом на Java через `MessageDigest`.
 - **GitHub Actions** — при каждом pull request собирать и тестировать `batch-api` на Linux-раннере без GPU, заменяя `merkle-service` заглушкой. Для релизных тегов после успешных тестов собирать и публиковать OCI-образ `batch-api` через Podman.
 - **Micrometer и Prometheus** — `GET /actuator/prometheus` отдаёт метрики `batch-api`. Таймер `batch_merkle_http_seconds` измеряет HTTP-запрос к `merkle-service` и проверку ответа, без кодирования переводов и отказов открытого Circuit Breaker. `batch_db_write_seconds` измеряет транзакцию записи до `commit` или `rollback`, без ожидания соединения. Для обоих таймеров `_count` — число операций, `_sum` — суммарное время в секундах. Идентификаторы пакетов в метки не попадают.

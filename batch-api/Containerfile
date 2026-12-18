@@ -1,0 +1,7 @@
+FROM docker.io/library/eclipse-temurin:25-jre
+
+WORKDIR /app
+COPY --chmod=0444 target/batch-api-*.jar batch-api.jar
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "batch-api.jar"]
