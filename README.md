@@ -1,16 +1,18 @@
-# ТЗ на сервис сверки выгрузок переводов
+# Сверка выгрузок переводов
 
-## Описание проекта
+Сервис сохраняет переводы из CSV и сверяет с ними следующую выгрузку. Он обнаруживает изменения отправителя, получателя, суммы, числа и порядка переводов. Смена переносов строк LF на CRLF не влияет на результат. Сам сервис деньги не переводит.
 
-Веб-сервис позволяет сохранить CSV с переводами и позже сверить с ним другую выгрузку. Проверяются отправители, получатели, суммы и порядок переводов. Сам сервис деньги не переводит.
+[Запуск](#запуск-через-rootless-podman) · [Демонстрация](#демонстрация-за-две-минуты) · [Настройки](#настройки) · [Тесты без GPU](#тесты-без-gpu) · [Тесты с GPU](#тесты-с-gpu)
 
-## Основная функциональность
+**Автор:** Царин Георгий, ИВТ-Б23. Индивидуальный проект.
+
+## Формат CSV и API
 
 - `POST /api/batches` — загрузить CSV и получить номер пакета и корневой хеш дерева Меркла.
 - `GET /api/batches/{id}` — посмотреть сохранённые переводы в исходном порядке и корневой хеш.
 - `POST /api/batches/{id}/verify` — сверить второй CSV с сохранённым пакетом. Ответ — `{"matches":true}` или `{"matches":false}`. Исходный пакет не меняется.
 
-В CSV должны быть заголовок и хотя бы один перевод. Идентификаторы и сумма в минимальных единицах валюты — положительные целые числа.
+В CSV нужен точный заголовок и от 1 до 1 000 000 переводов. Каждая строка содержит три целых числа от `1` до `9223372036854775807` без пробелов и кавычек. Сумма указана в минимальных единицах валюты. Пример: [transfers.csv](examples/transfers.csv).
 
 ```csv
 sender_id,recipient_id,amount
@@ -19,7 +21,6 @@ sender_id,recipient_id,amount
 1,3,100
 ```
 
-Если заменить `500` на `501`, добавить перевод или поменять местами две разные строки, проверка покажет расхождение. Если заменить только переносы строк LF на CRLF, данные совпадут.
 
 ### Загрузка пакета
 
@@ -55,9 +56,6 @@ sender_id,recipient_id,amount
 
 Для сверки `batch-api` читает из `transfer_batch` только число переводов и хеш, затем возвращает соединение в пул до вызова `merkle-service`. Новый пакет не создаётся, исходный не изменяется. Неизвестный ID даёт `404`. Ошибки CSV и вычислительного сервиса обрабатываются так же, как при загрузке, а не как расхождение данных.
 
-## Состав участников
-
-Царин Георгий, ИВТ-Б23. Проект выполняю самостоятельно.
 
 ## Архитектура
 
@@ -68,9 +66,9 @@ flowchart TD
     api -->|JDBC| db[(PostgreSQL)]
 ```
 
-**`batch-api`** — основной сервис. Он разбирает CSV и одним HTTP-запросом передаёт все переводы в `merkle-service`. На каждый перевод приходится 24 байта: три 64-битных числа в порядке столбцов, старшим байтом вперёд.
+**`batch-api`** (Java 25, Spring Boot MVC, Maven) разбирает CSV и одним HTTP-запросом передаёт все переводы в `merkle-service`. На каждый перевод приходится 24 байта: три 64-битных числа в порядке столбцов, старшим байтом вперёд.
 
-**`merkle-service`** параллельно вычисляет на GPU SHA-256 каждого перевода. Затем на каждом уровне дерева Меркла хеширует пары соседних хешей, пока не останется один — корень дерева. Если у последнего хеша на уровне нет пары, он образует пару с самим собой.
+**`merkle-service`** (C++20, SYCL, Boost.Beast) параллельно вычисляет на GPU SHA-256 каждого перевода. Затем на каждом уровне дерева Меркла хеширует пары соседних хешей, пока не останется один — корень дерева. Если у последнего хеша на уровне нет пары, он образует пару с самим собой.
 
 При сверке `batch-api` сравнивает и корень дерева, и число переводов. Это важно из-за дублирования последнего хеша: у пакетов `[A, B, C]` и `[A, B, C, C]` корень одинаковый, хотя в одном из них на перевод больше.
 
@@ -80,9 +78,7 @@ flowchart TD
 - `200 OK`, `Content-Type: application/octet-stream`. Тело — ровно 32 байта корня. Если тело запроса пустое или его длина не кратна 24, сервис возвращает `400 Bad Request`.
 - Внешний JSON `batch-api` содержит корень в виде строки из 64 строчных шестнадцатеричных цифр без `0x`, с сохранением ведущих нулей.
 
-По умолчанию `merkle-service` слушает `127.0.0.1:8081`. IP-адрес и порт задаются переменными окружения `MERKLE_HOST` и `MERKLE_PORT`. При `MERKLE_PORT=0` система выбирает свободный порт, сервис выводит адрес при запуске. Пакеты больше 1 000 000 переводов (24 000 000 байт) отклоняются с `413 Payload Too Large`.
-
-В `batch-api` переменная `MERKLE_BASE_URL` задаёт адрес сервиса без `/root` (по умолчанию `http://127.0.0.1:8081`). Тайм-аут подключения `MERKLE_CONNECT_TIMEOUT` по умолчанию равен `2s`, тайм-аут ожидания ответа `MERKLE_RESPONSE_TIMEOUT` — `10s`.
+Тело больше 24 000 000 байт отклоняется с `413 Payload Too Large`, неверный тип содержимого — с `415 Unsupported Media Type`.
 
 Для одного перевода корень равен SHA-256 его 24 байт. Для пары хешируется конкатенация двух двоичных хешей (64 байта), а не их текстовое представление.
 
@@ -99,22 +95,25 @@ flowchart TD
 
 При запуске `batch-api` Flyway применяет [миграции](batch-api/src/main/resources/db/migration). Корень хранится в `bytea` (32 байта), позиции переводов нумеруются с 1 без учёта заголовка CSV.
 
-Подключение к PostgreSQL: `DB_URL` (по умолчанию `jdbc:postgresql://127.0.0.1:5432/batch`), `DB_USER` (`batch`) и `DB_PASSWORD` (по умолчанию пустой). Для HikariCP задаются размер пула `DB_POOL_SIZE` (`10`), минимум свободных соединений `DB_MIN_IDLE` (`1`) и время ожидания соединения `DB_CONNECTION_TIMEOUT_MS` (`3000` мс).
+## Запуск через rootless Podman
 
-### Запуск через rootless Podman
+Команды рассчитаны на Bash в корне проекта на Linux. Выполняйте их без `sudo`. Для полного запуска нужны:
 
-Проверено на Linux с Podman 5.4.2 и `pasta` (пакет `passt`). Выполняйте команды из корня проекта без `sudo`. Сокет Podman нужен для Testcontainers, но не для этого запуска.
+- JDK 25, Maven, Python 3 и rootless Podman с `pasta` (пакет `passt`). Проверено с Podman 5.4.2.
+- CMake 3.23+, Boost 1.81+, Intel oneAPI DPC++ и GPU с драйвером SYCL. В выводе `sycl-ls` должно быть устройство `gpu`.
+- `curl` и `jq` для демонстрации. Без видеокарты можно [проверить Java API](#тесты-без-gpu).
 
-В первом терминале (Bash) соберите и запустите `merkle-service` на хосте с GPU. Нужны Intel oneAPI DPC++, CMake 3.23+, Boost 1.81+ и Python 3.
+**Терминал 1 — вычисления на хосте.** После сообщения `Listening on 127.0.0.1:8081` оставьте процесс работать.
 
 ```bash
 source /opt/intel/oneapi/setvars.sh
+sycl-ls
 cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
 cmake --build merkle-service/build --target merkle-service
 ./merkle-service/build/merkle-service
 ```
 
-Во втором терминале соберите JAR на Java 25 и образ. Если уже выполнили `mvn -f batch-api/pom.xml verify`, начните с `podman build`: [Containerfile](batch-api/Containerfile) использует готовый JAR.
+**Терминал 2 — API и PostgreSQL 18.** Соберите JAR и образ. Если уже выполнили `mvn -f batch-api/pom.xml verify`, начните с `podman build`: [Containerfile](batch-api/Containerfile) использует готовый JAR.
 
 ```bash
 mvn -f batch-api/pom.xml clean package -DskipTests
@@ -125,24 +124,68 @@ podman secret exists batch-db || \
   podman secret create batch-db -
 
 podman kube play --network=pasta:-T,8081 podman.yaml
+curl -fs --retry 45 --retry-delay 1 --retry-all-errors -o /dev/null \
+  -w 'API: HTTP %{http_code}\n' http://127.0.0.1:8080/actuator/prometheus
 ```
 
-[Манифест](podman.yaml) запускает оба контейнера в одном поде. API доступен на `http://127.0.0.1:8080`, порт PostgreSQL на хост не публикуется. При первой инициализации БД Flyway повторяет попытки подключения. Запуск можно проверить по `podman logs batch-api`.
+Дождитесь `API: HTTP 200`. Если API не запустился, проверьте `podman logs batch-api` и `podman logs batch-postgres`. [Манифест](podman.yaml) запускает оба контейнера в одном поде. Порт PostgreSQL на хост не публикуется.
 
 Параметр `-T,8081` направляет соединения из пода на `127.0.0.1:8081` хоста. Поэтому `merkle-service` не нужно открывать для локальной сети. Если меняете `MERKLE_PORT`, укажите тот же порт в `-T` и в `MERKLE_BASE_URL` в манифесте.
 
-Остановка и повторный запуск с сохранением пакетов:
+## Демонстрация за две минуты
+
+Продолжайте во втором терминале. `--data-binary` отправляет CSV без изменения переносов строк. Для запросов используйте ID из ответа, а не фиксированный номер пакета.
+
+**1. Загрузите [исходный CSV](examples/transfers.csv) и прочитайте пакет.** В ответе на `GET` должны быть три перевода в исходном порядке и тот же `rootHash`, что при загрузке.
 
 ```bash
-podman kube down podman.yaml
-podman kube play --network=pasta:-T,8081 podman.yaml
+api=http://127.0.0.1:8080/api/batches
+csv='Content-Type: text/csv'
+created=$(curl -fsS -H "$csv" --data-binary @examples/transfers.csv "$api")
+jq . <<< "$created"
+id=$(jq -er '.id' <<< "$created")
+curl -fsS "$api/$id" | jq .
 ```
+
+**2. Сверьте две копии.** Первая команда заменяет LF на CRLF только при отправке. Во [втором файле](examples/changed.csv) меняется одна сумма: `500` → `501`. Ожидаемые ответы по порядку: `{"matches":true}` и `{"matches":false}`.
+
+```bash
+sed 's/$/\r/' examples/transfers.csv | \
+  curl -fsS -H "$csv" --data-binary @- "$api/$id/verify" | jq -c .
+curl -fsS -H "$csv" --data-binary @examples/changed.csv "$api/$id/verify" | jq -c .
+```
+
+**3. Остановите `merkle-service` нажатием `Ctrl+C` в первом терминале.** Во втором повторите сверку и чтение. Сверка вернёт `503`, а не `false`. Чтение вернёт `200` и исходную сумму `500` из PostgreSQL.
+
+```bash
+curl -sS -w '\nHTTP %{http_code}\n' -H "$csv" --data-binary @examples/transfers.csv "$api/$id/verify"
+curl -sS -w '\nHTTP %{http_code}\n' "$api/$id"
+```
+
+**Остановка.** Выполните `podman kube down podman.yaml`. Чтобы продолжить с теми же данными, запустите `./merkle-service/build/merkle-service` в первом терминале и `podman kube play --network=pasta:-T,8081 podman.yaml` во втором.
 
 Не добавляйте `--force` к `kube down`: он удалит том `batch-pgdata` с данными PostgreSQL. Сохраните и секрет `batch-db`: изменение секрета не меняет пароль в уже созданной БД.
 
-### Тесты `batch-api`
+## Настройки
 
-`mvn -f batch-api/pom.xml test` запускает модульные тесты без контейнеров. `verify` дополнительно запускает интеграционные тесты на отдельном PostgreSQL 18 через Testcontainers. Рабочая БД и GPU не нужны. Для rootless Podman на Linux:
+Переменные `MERKLE_HOST` и `MERKLE_PORT` задаются на хосте для `merkle-service`. Остальные читает [`batch-api`](batch-api/src/main/resources/application.properties): при запуске через Podman задавайте их в `env` контейнера `api` в [podman.yaml](podman.yaml).
+
+| Переменные | По умолчанию | Назначение |
+| --- | --- | --- |
+| `MERKLE_HOST`, `MERKLE_PORT` | `127.0.0.1`, `8081` | Адрес сервера SYCL. При порте `0` свободный порт выбирает ОС. |
+| `MERKLE_BASE_URL` | `http://127.0.0.1:8081` | Адрес для HTTP-клиента без `/root` |
+| `MERKLE_CONNECT_TIMEOUT`, `MERKLE_RESPONSE_TIMEOUT` | `2s`, `10s` | Тайм-ауты подключения и ответа |
+| `MERKLE_FAILURE_THRESHOLD`, `MERKLE_OPEN_DURATION` | `3`, `10s` | Число сбоев подряд и пауза до пробного запроса |
+| `DB_URL` | `jdbc:postgresql://127.0.0.1:5432/batch` | JDBC-адрес PostgreSQL |
+| `DB_USER`, `DB_PASSWORD` | `batch`, пустой пароль | В поде пароль берётся из секрета `batch-db` |
+| `DB_POOL_SIZE`, `DB_MIN_IDLE` | `10`, `1` | Максимум соединений HikariCP и минимум свободных |
+| `DB_CONNECTION_TIMEOUT_MS` | `3000` | Время ожидания соединения из пула в миллисекундах |
+
+## Тесты без GPU
+
+Для модульных и MVC-тестов достаточно JDK 25 и Maven: `mvn -f batch-api/pom.xml test`.
+
+`verify` дополнительно проверяет миграции, откат транзакции и API на отдельном PostgreSQL 18 через Testcontainers. Вместо GPU используются заглушки. Рабочий под запускать не нужно, требуется только сокет rootless Podman:
 
 ```bash
 systemctl --user start podman.socket
@@ -150,14 +193,20 @@ DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_D
   mvn -f batch-api/pom.xml verify
 ```
 
-### Сквозной тест с GPU
+## Тесты с GPU
 
-`BatchGpuE2E` запускается отдельно от обычного `verify`. Нужны Java 25, Maven, Podman, CMake 3.23+, Python 3, Boost 1.81+, Intel oneAPI DPC++ и доступная для SYCL видеокарта. Из корня проекта в Bash:
+В новом терминале соберите все цели. CTest проверяет запуск ядра SYCL, SHA-256, дерево Меркла и HTTP-контракт. Подключение к БД не требуется.
 
 ```bash
 source /opt/intel/oneapi/setvars.sh
 cmake -S merkle-service -B merkle-service/build -DCMAKE_CXX_COMPILER=icpx -DCMAKE_BUILD_TYPE=Release
-cmake --build merkle-service/build --target merkle-service
+cmake --build merkle-service/build --parallel 2
+ctest --test-dir merkle-service/build --output-on-failure
+```
+
+В том же терминале запустите `BatchGpuE2E` отдельно от обычного `verify`:
+
+```bash
 systemctl --user start podman.socket
 DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_DISABLED=true \
   mvn -f batch-api/pom.xml -Dit.test=BatchGpuE2E verify
@@ -167,16 +216,21 @@ DOCKER_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock" TESTCONTAINERS_RYUK_D
 
 Для пакетов от 1 до 4 097 переводов тест сравнивает корень с расчётом на Java через `MessageDigest`, читает пакет по HTTP, сверяет исходный и изменённый CSV и повторно читает пакет. Отсутствие GPU или исполняемого файла считается ошибкой, а не пропуском теста.
 
-## Стек
+## CI и публикация образа
 
-- `batch-api` — Java 25, Spring Boot MVC, Maven.
-- `merkle-service` — C++20, SYCL, Boost.Beast (Boost 1.81+), CMake. Для HTTP-теста нужен Python 3.
-- Хранение данных — PostgreSQL, JDBC, HikariCP, Flyway.
+[GitHub Actions](.github/workflows/batch-api.yml) запускает `clean verify` на Ubuntu с JDK 25 для pull request и тегов вида `v1.2.3`. Тесты используют HTTP-заглушку и настоящий PostgreSQL через rootless Podman, GPU не нужен. Если интеграционные тесты не запустились или были пропущены, проверка не проходит. Только для релизного тега после успешной проверки Podman собирает OCI-образ из проверенного JAR и публикует его в GitHub Container Registry, например `ghcr.io/crystarm/batch-api:v1.2.3`. Для публикации используется `GITHUB_TOKEN` с правом `packages: write` только в задаче `publish`.
 
-## Дополнительные решения
+## Метрики и отказоустойчивость
 
-- **Podman** — `batch-api` и PostgreSQL работают без прав root в [одном поде](podman.yaml), а `merkle-service` — на хосте с GPU.
-- **JUnit и Testcontainers** — через сокет Podman запускать отдельный PostgreSQL для тестов сверки и отката транзакции при ошибке записи одной из строк. Проверять API через MockMvc, а результат вычислений на GPU отдельно сверять с расчётом на Java через `MessageDigest`.
-- **GitHub Actions** — [workflow `batch-api`](.github/workflows/batch-api.yml) запускает `clean verify` на Ubuntu с JDK 25 для pull request и тегов вида `v1.2.3`. Тесты используют HTTP-заглушку и настоящий PostgreSQL через rootless Podman, GPU не нужен. Если интеграционные тесты не запустились или были пропущены, проверка не проходит. Только для релизного тега после успешной проверки Podman собирает OCI-образ из проверенного JAR и публикует его в GitHub Container Registry, например `ghcr.io/crystarm/batch-api:v1.2.3`. Для публикации используется `GITHUB_TOKEN` с правом `packages: write` только в задаче `publish`.
-- **Micrometer и Prometheus** — `GET /actuator/prometheus` отдаёт метрики `batch-api`. Таймер `batch_merkle_http_seconds` измеряет HTTP-запрос к `merkle-service` и проверку ответа, без кодирования переводов и отказов открытого Circuit Breaker. `batch_db_write_seconds` измеряет транзакцию записи до `commit` или `rollback`, без ожидания соединения. Для обоих таймеров `_count` — число операций, `_sum` — суммарное время в секундах. Идентификаторы пакетов в метки не попадают.
-- **Circuit Breaker** — загрузка и сверка используют общий счётчик сбоев `merkle-service` в каждом экземпляре `batch-api`. После трёх ошибок подряд (`MERKLE_FAILURE_THRESHOLD`) API на 10 секунд (`MERKLE_OPEN_DURATION`) возвращает `503` без вызова `merkle-service`. Учитываются сетевые ошибки, тайм-ауты, `5xx` и некорректные ответы. После паузы проходит только один пробный запрос. Успех сбрасывает счётчик, сбой запускает паузу заново. `GET` продолжает читать пакеты из БД.
+`GET /actuator/prometheus` отдаёт метрики Micrometer без ID пакетов в метках. Суффикс `_count` означает число завершённых операций, `_sum` — суммарное время в секундах.
+
+- `batch_merkle_http_seconds` — HTTP-запрос и проверка ответа, без кодирования CSV и отказов открытого Circuit Breaker.
+- `batch_db_write_seconds` — транзакция записи до `commit` или `rollback`, без ожидания соединения.
+
+После первых двух шагов демонстрации на свежем экземпляре API счётчики покажут три HTTP-вызова и одну запись:
+
+```bash
+curl -fsS http://127.0.0.1:8080/actuator/prometheus | grep -E '^batch_(merkle_http|db_write)_seconds_count '
+```
+
+Загрузка и сверка используют общий Circuit Breaker в каждом экземпляре `batch-api`. После трёх сбоев подряд API по умолчанию на 10 секунд возвращает `503` без вызова `merkle-service`. Учитываются сетевые ошибки, тайм-ауты, `5xx` и некорректные ответы. После паузы проходит один пробный запрос. Успех сбрасывает счётчик, сбой запускает паузу заново. `GET` продолжает читать пакеты из БД.
