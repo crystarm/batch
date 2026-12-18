@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 import ru.tsarin.batch.BatchService;
 import ru.tsarin.batch.CreatedBatch;
 import ru.tsarin.batch.StoredBatch;
+import ru.tsarin.batch.VerificationResult;
 
 import java.net.URI;
 import java.sql.SQLException;
@@ -35,5 +36,10 @@ public class BatchController {
     @GetMapping(path = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
     public StoredBatch get(@PathVariable long id) throws SQLException {
         return service.get(id);
+    }
+
+    @PostMapping(path = "/{id}/verify", consumes = "text/csv", produces = MediaType.APPLICATION_JSON_VALUE)
+    public VerificationResult verify(@PathVariable long id, @RequestBody Optional<String> csv) throws SQLException {
+        return service.verify(id, csv.orElse(""));
     }
 }

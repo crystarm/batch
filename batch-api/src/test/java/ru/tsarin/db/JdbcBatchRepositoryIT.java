@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import ru.tsarin.batch.BatchFingerprint;
 import ru.tsarin.batch.StoredBatch;
 import ru.tsarin.batch.Transfer;
 import ru.tsarin.merkle.MerkleReference;
@@ -73,6 +74,21 @@ class JdbcBatchRepositoryIT {
             jdbc.update("DELETE FROM batch_item WHERE batch_id = ?", id);
             jdbc.update("DELETE FROM transfer_batch WHERE id = ?", id);
         }
+    }
+
+    @Test
+    void readsFingerprintWithoutLoadingItems() throws SQLException {
+        var root = new MerkleRoot("01".repeat(32));
+        long id = jdbc.queryForObject("""
+                INSERT INTO transfer_batch (transfer_count, root_hash) VALUES (3, ?) RETURNING id
+                """, Long.class, root.toBytes());
+        try {
+            // Deliberately omit the items: a full batch read would fail the row count check.
+            assertThat(repository.findFingerprint(id)).contains(new BatchFingerprint(3, root));
+        } finally {
+            jdbc.update("DELETE FROM transfer_batch WHERE id = ?", id);
+        }
+        assertThat(repository.findFingerprint(id)).isEmpty();
     }
 
     @Test

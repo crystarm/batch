@@ -1,6 +1,7 @@
 package ru.tsarin.db;
 
 import org.springframework.stereotype.Repository;
+import ru.tsarin.batch.BatchFingerprint;
 import ru.tsarin.batch.StoredBatch;
 import ru.tsarin.batch.Transfer;
 import ru.tsarin.merkle.MerkleRoot;
@@ -68,20 +69,33 @@ public class JdbcBatchRepository {
     }
 
     public Optional<StoredBatch> findById(long id) throws SQLException {
-        try (var connection = dataSource.getConnection();
-             var statement = connection.prepareStatement(SELECT_BATCH)) {
+        try (var connection = dataSource.getConnection()) {
+            var result = readFingerprint(connection, id);
+            if (result.isEmpty()) {
+                return Optional.empty();
+            }
+            var fingerprint = result.get();
+            var transfers = readItems(connection, id, fingerprint.transferCount());
+            return Optional.of(new StoredBatch(id, fingerprint.rootHash(), transfers));
+        }
+    }
+
+    public Optional<BatchFingerprint> findFingerprint(long id) throws SQLException {
+        try (var connection = dataSource.getConnection()) {
+            return readFingerprint(connection, id);
+        }
+    }
+
+    private static Optional<BatchFingerprint> readFingerprint(Connection connection, long id) throws SQLException {
+        try (var statement = connection.prepareStatement(SELECT_BATCH)) {
             statement.setLong(1, id);
-            int count;
-            MerkleRoot root;
             try (var batch = statement.executeQuery()) {
                 if (!batch.next()) {
                     return Optional.empty();
                 }
-                count = batch.getInt("transfer_count");
-                root = MerkleRoot.fromBytes(batch.getBytes("root_hash"));
+                var root = MerkleRoot.fromBytes(batch.getBytes("root_hash"));
+                return Optional.of(new BatchFingerprint(batch.getInt("transfer_count"), root));
             }
-            var transfers = readItems(connection, id, count);
-            return Optional.of(new StoredBatch(id, root, transfers));
         }
     }
 

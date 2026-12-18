@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
+import ru.tsarin.batch.BatchFingerprint;
 import ru.tsarin.batch.BatchService;
 import ru.tsarin.batch.Transfer;
 import ru.tsarin.csv.TransferCsvParser;
@@ -43,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class BatchControllerTest {
 
     private static final String PATH = "/api/batches";
+    private static final String VERIFY_PATH = PATH + "/{id}/verify";
     private static final String HEADER = "sender_id,recipient_id,amount\n";
     private static final String CSV = HEADER + "1,2,500\n2,3,200\n1,3,100\n";
     private static final List<Transfer> TRANSFERS = List.of(
@@ -153,6 +155,64 @@ class BatchControllerTest {
                 .andExpect(status().isBadGateway());
 
         verifyNoInteractions(repository);
+    }
+
+    @Test
+    void verificationRejectsAnExtraTransferEvenWithTheSameRoot() throws Exception {
+        var repeated = List.of(TRANSFERS.get(0), TRANSFERS.get(1), TRANSFERS.get(2), TRANSFERS.get(2));
+        when(repository.findFingerprint(42L)).thenReturn(Optional.of(new BatchFingerprint(3, ROOT)));
+        when(merkleClient.computeRoot(repeated)).thenReturn(ROOT);
+
+        mvc.perform(post(VERIFY_PATH, 42L).contentType("text/csv").content(CSV + "1,3,100\n"))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"matches\":false}", JsonCompareMode.STRICT));
+
+        var order = inOrder(repository, merkleClient);
+        order.verify(repository).findFingerprint(42L);
+        order.verify(merkleClient).computeRoot(repeated);
+        verifyNoMoreInteractions(repository, merkleClient);
+    }
+
+    @Test
+    void verificationReturns404WithoutComputingForUnknownBatch() throws Exception {
+        when(repository.findFingerprint(42L)).thenReturn(Optional.empty());
+
+        mvc.perform(post(VERIFY_PATH, 42L).contentType("text/csv").content(CSV))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Batch 42 not found"));
+
+        verify(repository).findFingerprint(42L);
+        verifyNoMoreInteractions(repository, merkleClient);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", HEADER, HEADER + "1,2,-1"})
+    void verificationRejectsInvalidCsvBeforeReadingOrComputing(String csv) throws Exception {
+        mvc.perform(post(VERIFY_PATH, 42L).contentType("text/csv").content(csv))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.lineNumber").exists());
+        verifyNoInteractions(repository, merkleClient);
+    }
+
+    @Test
+    void verificationRequiresCsv() throws Exception {
+        mvc.perform(post(VERIFY_PATH, 42L).contentType("text/plain").content(CSV))
+                .andExpect(status().isUnsupportedMediaType());
+        verifyNoInteractions(repository, merkleClient);
+    }
+
+    @Test
+    void verificationDoesNotReportComputationFailureAsMismatch() throws Exception {
+        when(repository.findFingerprint(42L)).thenReturn(Optional.of(new BatchFingerprint(3, ROOT)));
+        when(merkleClient.computeRoot(TRANSFERS)).thenThrow(MerkleUnavailableException.class);
+
+        mvc.perform(post(VERIFY_PATH, 42L).contentType("text/csv").content(CSV))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.matches").doesNotExist());
+
+        verify(repository).findFingerprint(42L);
+        verify(merkleClient).computeRoot(TRANSFERS);
+        verifyNoMoreInteractions(repository, merkleClient);
     }
 
     @Test

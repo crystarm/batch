@@ -30,4 +30,11 @@ public class BatchService {
     public StoredBatch get(long id) throws SQLException {
         return repository.findById(id).orElseThrow(() -> new BatchNotFoundException(id));
     }
+
+    public VerificationResult verify(long id, String csv) throws SQLException {
+        var transfers = parser.parse(csv);
+        var stored = repository.findFingerprint(id).orElseThrow(() -> new BatchNotFoundException(id));
+        var candidate = new BatchFingerprint(transfers.size(), merkleClient.computeRoot(transfers));
+        return new VerificationResult(stored.equals(candidate));
+    }
 }
